@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<!--
+CONFIGURACIÓN DE FIREBASE (plan gratuito)
+1) Firebase Authentication: activa "Correo electrónico/contraseña".
+2) Firestore Database: crea la base y pega estas reglas:
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /inventarios/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+  }
+}
+3) Pega tu firebaseConfig al final de este archivo (script type="module").
+-->
+<meta charset="utf-8">
+<title>Inventario de perfumes</title>
+<meta name="claude:search" content="Aplicación de inventario para vendedores de perfumes. Permite organizar las fragancias por bloque de pedido, registrar quién compró cada perfume, cuántas unidades quedan disponibles y ver las compras por cliente. Funciona en celular y computadora.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#faf7f2;--card:#fff;--ink:#2a2420;--mute:#7a6f66;--line:#e6dfd5;--acc:#8a4b6b;--accInk:#fff;--ok:#2f7d4f;--warn:#b4561f;--chip:#f0e9df;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1b1715;--card:#26201d;--ink:#f1ebe4;--mute:#a69b91;--line:#3a322d;--acc:#d49bb8;--accInk:#2a1520;--ok:#6fcf97;--warn:#f0a070;--chip:#332b27}}
+:root[data-theme="dark"]{--bg:#1b1715;--card:#26201d;--ink:#f1ebe4;--mute:#a69b91;--line:#3a322d;--acc:#d49bb8;--accInk:#2a1520;--ok:#6fcf97;--warn:#f0a070;--chip:#332b27}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:900px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0 12px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
+.stat b{display:block;font-size:22px}.stat span{font-size:12px;color:var(--mute)}
+.tabs{display:flex;gap:6px;margin-bottom:10px}
+.tab,.chip{border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:999px;padding:8px 14px;font:inherit;font-size:14px;cursor:pointer}
+.tab.on,.chip.on{background:var(--acc);color:var(--accInk);border-color:var(--acc)}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:8px;margin-bottom:6px}
+.chip{white-space:nowrap;flex:none}
+.bar{display:flex;gap:8px;margin-bottom:12px}
+input,select,textarea{font:inherit;width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+button.pri{background:var(--acc);color:var(--accInk);border:0;border-radius:10px;padding:10px 14px;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
+button.sec{background:var(--chip);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:inherit;font-size:14px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.name{font-weight:650}
+.tag{font-size:12px;color:var(--mute)}
+.badge{font-size:12px;border-radius:999px;padding:2px 8px;background:var(--chip);color:var(--mute);white-space:nowrap}
+.qty{font-size:14px}.qty b{font-size:20px}.qty.ok b{color:var(--ok)}.qty.zero b{color:var(--warn)}
+.sale{display:flex;justify-content:space-between;gap:6px;font-size:13px;border-top:1px dashed var(--line);padding-top:6px}
+.sale button{background:none;border:0;color:var(--warn);cursor:pointer;font-size:16px;padding:0 4px}
+.row{display:flex;gap:6px}.row>*{flex:1}
+.empty{text-align:center;color:var(--mute);padding:32px 12px}
+dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);width:min(420px,92vw);padding:16px}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
+.sec-h{font-weight:650;margin:14px 0 6px}
+.note{font-size:13px;color:var(--mute);margin:8px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Inventario de perfumes</h1>
+  <div id="msg" class="note">Tus datos se guardan solo en este dispositivo.</div>
+  <div class="stats">
+    <div class="stat"><b id="sTot">0</b><span>Total</span></div>
+    <div class="stat"><b id="sVen">0</b><span>Vendidos</span></div>
+    <div class="stat"><b id="sDis">0</b><span>Disponibles</span></div>
+  </div>
+  <div class="tabs">
+    <button class="tab on" data-t="inv">Inventario</button>
+    <button class="tab" data-t="buy">Compradores</button>
+  </div>
+  <div id="blocks" class="chips"></div>
+  <div class="bar">
+    <input id="q" type="search" placeholder="Buscar perfume o comprador">
+    <button class="pri" id="add">+ Perfume</button>
+  </div>
+  <div class="row" style="margin-bottom:12px"><button class="sec" id="imp">Pegar lista</button><button class="sec" id="bak">Respaldo</button><button class="sec" id="out" hidden>Salir</button></div>
+  <div id="list" class="grid"></div>
+</div>
+<dialog id="dlg"></dialog>
+<datalist id="dlBlocks"></datalist>
+<datalist id="dlBuyers"></datalist>
+
+<script>
+const KEY='perfumes-inventario-v1';
+let items=[], block='all', tab='inv', loaded=true;
+let cloudSave=null;
+const setStatus=t=>{document.getElementById('msg').textContent=t};
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(items))}catch(e){setStatus('No se pudo guardar en este dispositivo.')}if(cloudSave)cloudSave()}
+const save=i=>{const k=items.findIndex(x=>x.id===i.id);if(k<0)items.push(i);else items[k]=i;persist();render()};
+const remove=id=>{items=items.filter(i=>i.id!==id);persist();render()};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sold=i=>(i.sales||[]).reduce((a,s)=>a+(+s.qty||0),0);
+const avail=i=>(+i.qty||0)-sold(i);
+const today=()=>new Date().toISOString().slice(0,10);
+const money=n=>n?` · $${esc(n)}`:'';
+const slug=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+
+function visible(){
+  const q=$('q').value.trim().toLowerCase();
+  return items.filter(i=>(block==='all'||i.block===block)&&(!q||i.name.toLowerCase().includes(q)||(i.sales||[]).some(s=>s.buyer.toLowerCase().includes(q))))
+    .sort((a,b)=>(a.block||'').localeCompare(b.block||'',undefined,{numeric:true})||a.name.localeCompare(b.name));
+}
+function render(){
+  const blocks=[...new Set(items.map(i=>i.block).filter(Boolean))].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+  $('blocks').innerHTML=['all',...blocks].map(b=>`<button class="chip ${b===block?'on':''}" data-b="${esc(b)}">${b==='all'?'Todos los bloques':esc(b)}</button>`).join('');
+  $('dlBlocks').innerHTML=blocks.map(b=>`<option value="${esc(b)}">`).join('');
+  const buyers=[...new Set(items.flatMap(i=>(i.sales||[]).map(s=>s.buyer)))];
+  $('dlBuyers').innerHTML=buyers.map(b=>`<option value="${esc(b)}">`).join('');
+  const vis=visible();
+  const tot=vis.reduce((a,i)=>a+(+i.qty||0),0), ven=vis.reduce((a,i)=>a+sold(i),0);
+  $('sTot').textContent=tot;$('sVen').textContent=ven;$('sDis').textContent=tot-ven;
+  const L=$('list');
+  if(!loaded){L.innerHTML='<div class="empty">Cargando…</div>';return}
+  if(!items.length){L.innerHTML='<div class="empty">Aún no tienes perfumes. Toca “+ Perfume” o “Pegar lista” para empezar.</div>';return}
+  if(!vis.length){L.innerHTML='<div class="empty">No hay perfumes que mostrar.</div>';return}
+  if(tab==='inv'){
+    L.innerHTML=vis.map(i=>{const a=avail(i);return `<div class="card">
+      <div class="top"><div><div class="name">${esc(i.name)}</div><div class="tag">${esc(i.cat)}</div></div><span class="badge">${esc(i.block||'Sin bloque')}</span></div>
+      <div class="qty ${a>0?'ok':'zero'}"><b>${a}</b> disponibles de ${+i.qty||0}</div>
+      ${(i.sales||[]).map((s,k)=>`<div class="sale"><span>${esc(s.buyer)} ×${+s.qty}${money(s.price)}<br><span class="tag">${esc(s.date||'')}</span></span><button data-del="${esc(i.id)}:${k}" title="Quitar venta">✕</button></div>`).join('')}
+      <div class="row"><button class="pri" data-sell="${esc(i.id)}" ${a<1?'disabled':''}>Vender</button><button class="sec" data-edit="${esc(i.id)}">Editar</button></div></div>`}).join('');
+  }else{
+    const m={};
+    vis.forEach(i=>(i.sales||[]).forEach(s=>{(m[s.buyer]=m[s.buyer]||[]).push({n:i.name,b:i.block,...s})}));
+    const names=Object.keys(m).sort((a,b)=>a.localeCompare(b));
+    L.innerHTML=names.length?names.map(n=>`<div class="card"><div class="top"><div class="name">${esc(n)}</div><span class="badge">${m[n].reduce((a,s)=>a+(+s.qty||0),0)} pzas</span></div>
+      ${m[n].map(s=>`<div class="sale"><span>${esc(s.n)} ×${+s.qty}${money(s.price)}<br><span class="tag">${esc(s.b||'')} · ${esc(s.date||'')}</span></span></div>`).join('')}</div>`).join('')
+      :'<div class="empty">Aún no hay ventas registradas.</div>';
+  }
+}
+
+function open(html){$('dlg').innerHTML=html;$('dlg').showModal()}
+function sellDlg(i){
+  open(`<div class="sec-h">Vender: ${esc(i.name)}</div><div class="tag">${esc(i.block||'')} · quedan ${avail(i)}</div>
+  <label>Comprador</label><input id="fb" list="dlBuyers" placeholder="Nombre">
+  <div class="row"><div><label>Cantidad</label><input id="fq" type="number" min="1" max="${avail(i)}" value="1"></div><div><label>Precio (opcional)</label><input id="fp" type="number" min="0" step="any"></div></div>
+  <label>Fecha</label><input id="fd" type="date" value="${today()}">
+  <div class="row" style="margin-top:14px"><button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Guardar</button></div>`);
+  $('cx').onclick=()=>$('dlg').close();
+  $('ok').onclick=()=>{
+    const buyer=$('fb').value.trim(),qty=Math.min(+$('fq').value||1,avail(i));
+    if(!buyer){$('fb').focus();return}
+    i.sales=[...(i.sales||[]),{buyer,qty,price:$('fp').value,date:$('fd').value}];
+    save(i);$('dlg').close();
+  };
+}
+function editDlg(i){
+  const n=!i; i=i||{name:'',cat:'Dama',qty:1,block:block==='all'?'':block};
+  open(`<div class="sec-h">${n?'Nuevo perfume':'Editar perfume'}</div>
+  <label>Nombre</label><input id="fn" value="${esc(i.name)}">
+  <div class="row"><div><label>Categoría</label><select id="fc">${['Dama','Caballero','Unisex'].map(c=>`<option ${c===i.cat?'selected':''}>${c}</option>`).join('')}</select></div>
+  <div><label>Cantidad</label><input id="fq" type="number" min="${sold(i)||1}" value="${+i.qty}"></div></div>
+  <label>Bloque de pedido</label><input id="fk" list="dlBlocks" value="${esc(i.block)}" placeholder="Ej. Bloque 2">
+  <div class="row" style="margin-top:14px">${n?'':'<button class="sec" id="rm">Eliminar</button>'}<button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Guardar</button></div>`);
+  $('cx').onclick=()=>$('dlg').close();
+  if(!n)$('rm').onclick=()=>{if($('rm').dataset.c){remove(i.id);$('dlg').close()}else{$('rm').dataset.c=1;$('rm').textContent='¿Seguro? Toca otra vez'}};
+  $('ok').onclick=()=>{
+    const name=$('fn').value.trim();if(!name){$('fn').focus();return}
+    const o={...i,name,cat:$('fc').value,qty:Math.max(+$('fq').value||1,sold(i)),block:$('fk').value.trim()};
+    if(n){o.id=slug(name+'-'+(o.block||'x'))+'-'+Date.now().toString(36);o.sales=[]}
+    save(o);$('dlg').close();
+  };
+}
+
+document.addEventListener('click',e=>{
+  const t=e.target.closest('button');if(!t)return;
+  if(t.dataset.b!==undefined){block=t.dataset.b;render()}
+  else if(t.dataset.t){tab=t.dataset.t;document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===t));render()}
+  else if(t.dataset.sell)sellDlg(items.find(i=>i.id===t.dataset.sell));
+  else if(t.dataset.edit)editDlg(items.find(i=>i.id===t.dataset.edit));
+  else if(t.dataset.del){const [id,k]=t.dataset.del.split(':');const i=items.find(x=>x.id===id);i.sales=i.sales.filter((_,j)=>j!=k);save(i)}
+});
+$('add').onclick=()=>editDlg(null);
+$('q').oninput=render;
+render();
+
+try{const r=JSON.parse(localStorage.getItem(KEY)||'[]');if(Array.isArray(r))items=r}catch(e){items=[]}
+render();
+
+$('imp').onclick=()=>{
+  open(`<div class="sec-h">Pegar lista de perfumes</div><div class="note">Una línea por perfume: cantidad, nombre, categoría. Ejemplo: 3, Light Blue, Dama</div>
+  <label>Bloque de pedido</label><input id="ib" list="dlBlocks" placeholder="Ej. Bloque 1">
+  <label>Lista</label><textarea id="it" rows="8"></textarea>
+  <div class="row" style="margin-top:14px"><button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Agregar</button></div>`);
+  $('cx').onclick=()=>$('dlg').close();
+  $('ok').onclick=()=>{
+    const b=$('ib').value.trim();let n=0;
+    $('it').value.replace(/[\u200b\ufeff]/g,'').split('\n').forEach((l,k)=>{
+      const p=l.split(',').map(x=>x.trim());if(p.length<2||!p[1])return;
+      const cat=p.length>2?p[p.length-1]:'Dama',name=p.slice(1,p.length>2?-1:undefined).join(', ');
+      items.push({id:slug(name+'-'+b)+'-'+Date.now().toString(36)+k,block:b,cat:cat.charAt(0).toUpperCase()+cat.slice(1).toLowerCase(),name,qty:parseInt(p[0])||1,sales:[]});n++;
+    });
+    if(n){persist();render();$('dlg').close()}else $('it').focus();
+  };
+};
+$('bak').onclick=()=>{
+  open(`<div class="sec-h">Respaldo</div><div class="note">Copia este texto y guárdalo (por ejemplo en tus notas). Para recuperar tus datos o pasarlos a otro celular, pega el texto aquí y toca Restaurar.</div>
+  <textarea id="bt" rows="8">${esc(JSON.stringify(items))}</textarea>
+  <div class="row" style="margin-top:14px"><button class="sec" id="cp">Copiar</button><button class="pri" id="rs">Restaurar</button></div>
+  <button class="sec" id="cx" style="width:100%;margin-top:8px">Cerrar</button>`);
+  $('cx').onclick=()=>$('dlg').close();
+  $('cp').onclick=()=>{$('bt').select();try{navigator.clipboard.writeText($('bt').value);$('cp').textContent='Copiado'}catch(e){document.execCommand&&document.execCommand('copy')}};
+  $('rs').onclick=()=>{
+    if(!$('rs').dataset.c){$('rs').dataset.c=1;$('rs').textContent='¿Seguro? Reemplaza todo';return}
+    try{const r=JSON.parse($('bt').value);if(!Array.isArray(r)||r.some(x=>!x||!x.id||!x.name))throw 0;items=r;persist();render();$('dlg').close()}
+    catch(e){$('rs').textContent='Texto no válido'}
+  };
+};
+</script>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {getFirestore,doc,getDoc,setDoc} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+
+// PEGA AQUÍ la configuración de tu proyecto (Firebase > Configuración del proyecto > Tus apps > Web)
+const firebaseConfig={apiKey:'AIzaSyDWUBJv5BNnBqA7kfgUxhIeVBmkKqU3LcQ',authDomain:'perfumesitzy.firebaseapp.com',projectId:'perfumesitzy',appId:'1:1065388605554:web:7786408455211373d9c2eb'};
+
+if(firebaseConfig.apiKey){
+  const app=initializeApp(firebaseConfig),auth=getAuth(app),fs=getFirestore(app);
+  const loginDlg=err=>{
+    open(`<div class="sec-h">Iniciar sesión</div><div class="note">${esc(err||'Entra con tu correo y contraseña. Si es tu primera vez, toca Crear cuenta.')}</div>
+    <label>Correo</label><input id="le" type="email" autocomplete="username">
+    <label>Contraseña (mínimo 6 caracteres)</label><input id="lp" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:14px"><button class="sec" id="cr">Crear cuenta</button><button class="pri" id="ok">Entrar</button></div>`);
+    $('dlg').oncancel=e=>e.preventDefault();
+    const go=fn=>async()=>{
+      try{await fn(auth,$('le').value.trim(),$('lp').value);$('dlg').oncancel=null;$('dlg').close()}
+      catch(e){$('dlg').close();loginDlg(e.code==='auth/invalid-credential'?'Correo o contraseña incorrectos.':'No se pudo: '+e.code)}
+    };
+    $('ok').onclick=go(signInWithEmailAndPassword);$('cr').onclick=go(createUserWithEmailAndPassword);
+  };
+  $('out').onclick=()=>signOut(auth);
+  onAuthStateChanged(auth,async u=>{
+    cloudSave=null;items=[];
+    if(!u){try{localStorage.removeItem(KEY)}catch(e){}$('out').hidden=true;render();setStatus('Inicia sesión para ver tu inventario.');loginDlg();return}
+    $('out').hidden=false;
+    const ref=doc(fs,'inventarios',u.uid);
+    try{
+      const s=await getDoc(ref);
+      items=s.exists()?(s.data().datos||[]):[];
+      localStorage.setItem(KEY+'-uid',u.uid);persist();
+      setStatus('Datos guardados en la nube ✓');
+    }catch(e){
+      try{if(localStorage.getItem(KEY+'-uid')===u.uid)items=JSON.parse(localStorage.getItem(KEY)||'[]')}catch(x){}
+      setStatus('Sin conexión: mostrando los datos guardados en este dispositivo.');
+      render();return;
+    }
+    render();
+    cloudSave=()=>{setStatus('Guardando…');setDoc(ref,{datos:items}).then(()=>setStatus('Guardado en la nube ✓')).catch(()=>setStatus('No se pudo guardar en línea. Quedó en este dispositivo.'))};
+  });
+}
+</script>
+</body>
+</html>
