@@ -44,12 +44,13 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
 .sec-h{font-weight:650;margin:14px 0 6px}
 .note{font-size:13px;color:var(--mute);margin:8px 0}
+.note.err{color:var(--warn)}.note.err:empty{display:none}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Inventario de perfumes</h1>
-  <div id="msg" class="note">Tus datos se guardan solo en este dispositivo.</div>
+  <div id="msg" class="note">Conectando…</div>
   <div class="stats">
     <div class="stat"><b id="sTot">0</b><span>Total</span></div>
     <div class="stat"><b id="sVen">0</b><span>Vendidos</span></div>
@@ -64,7 +65,7 @@ label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
     <input id="q" type="search" placeholder="Buscar perfume o comprador">
     <button class="pri" id="add">+ Perfume</button>
   </div>
-  <div class="row" style="margin-bottom:12px"><button class="sec" id="imp">Pegar lista</button><button class="sec" id="bak">Respaldo</button><button class="sec" id="aud" hidden>Auditoría</button><button class="sec" id="out" hidden>Salir</button></div>
+  <div class="row" style="margin-bottom:12px"><button class="sec" id="imp">Pegar lista</button><button class="sec" id="bak">Respaldo</button><button class="sec" id="adm" hidden>Admin</button><button class="sec" id="aud" hidden>Auditoría</button><button class="sec" id="out" hidden>Salir</button></div>
   <div id="list" class="grid"></div>
 </div>
 <dialog id="dlg"></dialog>
@@ -73,17 +74,64 @@ label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
 
 <script>
 const KEY='perfumes-inventario-v1';
-let items=[], block='all', tab='inv', loaded=true;
-let cloudSave=null;
+let items=[], block='all', tab='inv', loaded=false;
 const setStatus=t=>{document.getElementById('msg').textContent=t};
-function persist(){try{localStorage.setItem(KEY,JSON.stringify(items))}catch(e){setStatus('No se pudo guardar en este dispositivo.')}if(cloudSave)cloudSave()}
-const save=i=>{const k=items.findIndex(x=>x.id===i.id);if(k<0)items.push(i);else items[k]=i;persist();render()};
-const remove=id=>{items=items.filter(i=>i.id!==id);persist();render()};
+const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+
+// Guardado: "base" es la última versión conocida de la nube y cada edición es un cambio pendiente
+// que se conserva en el dispositivo hasta que la nube lo confirma. items = base + pendientes.
+let uid=null, base=null, cloudSync=null;
+const memOps={}; // respaldo en memoria si localStorage no está disponible
+const opsKey=u=>KEY+'-ops-'+u, baseKey=u=>KEY+'-base-'+u;
+function readOps(u=uid){
+  if(memOps[u])return memOps[u];
+  try{const r=JSON.parse(localStorage.getItem(opsKey(u))||'[]');return Array.isArray(r)?r:[]}catch(e){return []}
+}
+function writeOps(ops,u=uid){
+  try{if(ops.length)localStorage.setItem(opsKey(u),JSON.stringify(ops));else localStorage.removeItem(opsKey(u));delete memOps[u]}
+  catch(e){memOps[u]=ops}
+}
+// Copia limpia de los datos; a las ventas antiguas sin identificador les asigna uno estable.
+function norm(list){
+  return JSON.parse(JSON.stringify(list||[])).map(i=>{
+    const seen={};
+    return {...i,sales:(i.sales||[]).map(v=>{
+      if(v.sid)return v;
+      const k=['v',v.buyer,v.qty,v.price,v.date].join('|');seen[k]=(seen[k]||0)+1;
+      return {...v,sid:k+'|'+seen[k]};
+    })};
+  });
+}
+// Repetir un cambio ya aplicado no lo duplica, así que es seguro reintentar.
+function applyOps(list,ops){
+  let r=norm(list);
+  for(const o of ops){
+    if(o.t==='replace'){r=norm(o.items);continue}
+    if(o.t==='add'){if(!r.some(x=>x.id===o.item.id))r.push(...norm([o.item]));continue}
+    if(o.t==='del'){r=r.filter(x=>x.id!==o.id);continue}
+    const i=r.find(x=>x.id===o.id);if(!i)continue;
+    if(o.t==='set')Object.assign(i,o.f);
+    else if(o.t==='sell'){if(!i.sales.some(v=>v.sid===o.sale.sid))i.sales.push(o.sale)}
+    else if(o.t==='unsell')i.sales=i.sales.filter(v=>v.sid!==o.sid);
+  }
+  return r;
+}
+function setBase(list){
+  base=norm(list);loaded=true;
+  try{localStorage.setItem(baseKey(uid),JSON.stringify(base))}catch(e){}
+  refresh();
+}
+function refresh(){items=loaded?applyOps(base,readOps()):[];render()}
+function change(...ops){
+  if(!loaded)return;
+  writeOps([...readOps(),...ops.map(o=>({...o,op:newId()}))]);
+  refresh();if(cloudSync)cloudSync();
+}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sold=i=>(i.sales||[]).reduce((a,s)=>a+(+s.qty||0),0);
 const avail=i=>(+i.qty||0)-sold(i);
-const today=()=>new Date().toISOString().slice(0,10);
+const today=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())};
 const money=n=>n?` · $${esc(n)}`:'';
 const slug=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
 
@@ -102,6 +150,7 @@ function render(){
   const tot=vis.reduce((a,i)=>a+(+i.qty||0),0), ven=vis.reduce((a,i)=>a+sold(i),0);
   $('sTot').textContent=tot;$('sVen').textContent=ven;$('sDis').textContent=tot-ven;
   const L=$('list');
+  $('add').disabled=$('imp').disabled=$('bak').disabled=!loaded;
   if(!loaded){L.innerHTML='<div class="empty">Cargando…</div>';return}
   if(!items.length){L.innerHTML='<div class="empty">Aún no tienes perfumes. Toca “+ Perfume” o “Pegar lista” para empezar.</div>';return}
   if(!vis.length){L.innerHTML='<div class="empty">No hay perfumes que mostrar.</div>';return}
@@ -109,11 +158,13 @@ function render(){
     L.innerHTML=vis.map(i=>{const a=avail(i);return `<div class="card">
       <div class="top"><div><div class="name">${esc(i.name)}</div><div class="tag">${esc(i.cat)}</div></div><span class="badge">${esc(i.block||'Sin bloque')}</span></div>
       <div class="qty ${a>0?'ok':'zero'}"><b>${a}</b> disponibles de ${+i.qty||0}</div>
-      ${(i.sales||[]).map((s,k)=>`<div class="sale"><span>${esc(s.buyer)} ×${+s.qty}${money(s.price)}<br><span class="tag">${esc(s.date||'')}</span></span><button data-del="${esc(i.id)}:${k}" title="Quitar venta">✕</button></div>`).join('')}
+      ${(i.sales||[]).map(s=>`<div class="sale"><span>${esc(s.buyer)} ×${+s.qty}${money(s.price)}<br><span class="tag">${esc(s.date||'')}</span></span><button data-del="${esc(i.id)}" data-sid="${esc(s.sid)}" title="Quitar venta">✕</button></div>`).join('')}
       <div class="row"><button class="pri" data-sell="${esc(i.id)}" ${a<1?'disabled':''}>Vender</button><button class="sec" data-edit="${esc(i.id)}">Editar</button></div></div>`}).join('');
   }else{
     const m={};
-    vis.forEach(i=>(i.sales||[]).forEach(s=>{(m[s.buyer]=m[s.buyer]||[]).push({n:i.name,b:i.block,...s})}));
+    // Si la búsqueda coincide con el perfume se muestran todos sus compradores; si no, solo los que coinciden.
+    const q=$('q').value.trim().toLowerCase();
+    vis.forEach(i=>(i.sales||[]).filter(s=>!q||i.name.toLowerCase().includes(q)||s.buyer.toLowerCase().includes(q)).forEach(s=>{(m[s.buyer]=m[s.buyer]||[]).push({n:i.name,b:i.block,...s})}));
     const names=Object.keys(m).sort((a,b)=>a.localeCompare(b));
     L.innerHTML=names.length?names.map(n=>`<div class="card"><div class="top"><div class="name">${esc(n)}</div><span class="badge">${m[n].reduce((a,s)=>a+(+s.qty||0),0)} pzas</span></div>
       ${m[n].map(s=>`<div class="sale"><span>${esc(s.n)} ×${+s.qty}${money(s.price)}<br><span class="tag">${esc(s.b||'')} · ${esc(s.date||'')}</span></span></div>`).join('')}</div>`).join('')
@@ -125,15 +176,20 @@ function open(html){$('dlg').innerHTML=html;$('dlg').showModal()}
 function sellDlg(i){
   open(`<div class="sec-h">Vender: ${esc(i.name)}</div><div class="tag">${esc(i.block||'')} · quedan ${avail(i)}</div>
   <label>Comprador</label><input id="fb" list="dlBuyers" placeholder="Nombre">
-  <div class="row"><div><label>Cantidad</label><input id="fq" type="number" min="1" max="${avail(i)}" value="1"></div><div><label>Precio (opcional)</label><input id="fp" type="number" min="0" step="any"></div></div>
+  <div class="row"><div><label>Cantidad</label><input id="fq" type="number" min="1" step="1" max="${avail(i)}" value="1"></div><div><label>Precio (opcional)</label><input id="fp" type="number" min="0" step="any"></div></div>
   <label>Fecha</label><input id="fd" type="date" value="${today()}">
+  <div id="fe" class="note err" role="alert"></div>
   <div class="row" style="margin-top:14px"><button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Guardar</button></div>`);
   $('cx').onclick=()=>$('dlg').close();
   $('ok').onclick=()=>{
-    const buyer=$('fb').value.trim(),qty=Math.min(+$('fq').value||1,avail(i));
-    if(!buyer){$('fb').focus();return}
-    i.sales=[...(i.sales||[]),{buyer,qty,price:$('fp').value,date:$('fd').value}];
-    save(i);$('dlg').close();
+    const buyer=$('fb').value.trim(),qty=Number($('fq').value),price=$('fp').value;
+    const cur=items.find(x=>x.id===i.id),max=cur?avail(cur):0; // pudo cambiar desde otro dispositivo
+    const fail=(f,t)=>{$('fe').textContent=t;$(f).focus()};
+    if(!buyer)return fail('fb','Escribe el nombre del comprador.');
+    if(max<1)return fail('fq','Este perfume ya no tiene unidades disponibles.');
+    if(!Number.isInteger(qty)||qty<1||qty>max)return fail('fq','La cantidad debe ser un número entero entre 1 y '+max+'.');
+    if(!$('fp').validity.valid)return fail('fp','El precio no es válido.');
+    change({t:'sell',id:i.id,sale:{sid:newId(),buyer,qty,price,date:$('fd').value}});$('dlg').close();
   };
 }
 function editDlg(i){
@@ -145,12 +201,18 @@ function editDlg(i){
   <label>Bloque de pedido</label><input id="fk" list="dlBlocks" value="${esc(i.block)}" placeholder="Ej. Bloque 2">
   <div class="row" style="margin-top:14px">${n?'':'<button class="sec" id="rm">Eliminar</button>'}<button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Guardar</button></div>`);
   $('cx').onclick=()=>$('dlg').close();
-  if(!n)$('rm').onclick=()=>{if($('rm').dataset.c){remove(i.id);$('dlg').close()}else{$('rm').dataset.c=1;$('rm').textContent='¿Seguro? Toca otra vez'}};
+  if(!n)$('rm').onclick=()=>{if($('rm').dataset.c){change({t:'del',id:i.id});$('dlg').close()}else{$('rm').dataset.c=1;$('rm').textContent='¿Seguro? Toca otra vez'}};
   $('ok').onclick=()=>{
     const name=$('fn').value.trim();if(!name){$('fn').focus();return}
-    const o={...i,name,cat:$('fc').value,qty:Math.max(+$('fq').value||1,sold(i)),block:$('fk').value.trim()};
-    if(n){o.id=slug(name+'-'+(o.block||'x'))+'-'+Date.now().toString(36);o.sales=[]}
-    save(o);$('dlg').close();
+    const cur=items.find(x=>x.id===i.id)||i;
+    const o={name,cat:$('fc').value,qty:Math.max(Math.trunc(+$('fq').value)||1,sold(cur),1),block:$('fk').value.trim()};
+    if(n)change({t:'add',item:{id:slug(name+'-'+(o.block||'x'))+'-'+newId(),...o,sales:[]}});
+    else{
+      // Solo se envía lo que cambió, para no pisar lo que otro dispositivo haya editado.
+      const f={};for(const k in o)if(o[k]!==(k==='qty'?+i.qty:(i[k]||'')))f[k]=o[k];
+      if(Object.keys(f).length)change({t:'set',id:i.id,f});
+    }
+    $('dlg').close();
   };
 }
 
@@ -160,13 +222,13 @@ document.addEventListener('click',e=>{
   else if(t.dataset.t){tab=t.dataset.t;document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('on',x===t));render()}
   else if(t.dataset.sell)sellDlg(items.find(i=>i.id===t.dataset.sell));
   else if(t.dataset.edit)editDlg(items.find(i=>i.id===t.dataset.edit));
-  else if(t.dataset.del){const [id,k]=t.dataset.del.split(':');const i=items.find(x=>x.id===id);i.sales=i.sales.filter((_,j)=>j!=k);save(i)}
+  else if(t.dataset.del){
+    if(t.dataset.c)change({t:'unsell',id:t.dataset.del,sid:t.dataset.sid});
+    else{t.dataset.c=1;t.textContent='¿Quitar?';setTimeout(()=>{delete t.dataset.c;t.textContent='✕'},4000)}
+  }
 });
 $('add').onclick=()=>editDlg(null);
 $('q').oninput=render;
-render();
-
-try{const r=JSON.parse(localStorage.getItem(KEY)||'[]');if(Array.isArray(r))items=r}catch(e){items=[]}
 render();
 
 $('imp').onclick=()=>{
@@ -176,13 +238,13 @@ $('imp').onclick=()=>{
   <div class="row" style="margin-top:14px"><button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Agregar</button></div>`);
   $('cx').onclick=()=>$('dlg').close();
   $('ok').onclick=()=>{
-    const b=$('ib').value.trim();let n=0;
-    $('it').value.replace(/[\u200b\ufeff]/g,'').split('\n').forEach((l,k)=>{
+    const b=$('ib').value.trim(),add=[];
+    $('it').value.replace(/[\u200b\ufeff]/g,'').split('\n').forEach(l=>{
       const dash=/\s[-–—]\s/.test(l),p=l.split(dash?/\s[-–—]\s/:',').map(x=>x.trim());if(p.length<2||!p[1])return;
       const cat=p.length>2?p[p.length-1]:'Dama',name=p.slice(1,p.length>2?-1:undefined).join(dash?' - ':', ');
-      items.push({id:slug(name+'-'+b)+'-'+Date.now().toString(36)+k,block:b,cat:cat.charAt(0).toUpperCase()+cat.slice(1).toLowerCase(),name,qty:parseInt(p[0])||1,sales:[]});n++;
+      add.push({t:'add',item:{id:slug(name+'-'+b)+'-'+newId(),block:b,cat:cat.charAt(0).toUpperCase()+cat.slice(1).toLowerCase(),name,qty:Math.max(parseInt(p[0])||1,1),sales:[]}});
     });
-    if(n){persist();render();$('dlg').close()}else $('it').focus();
+    if(add.length){change(...add);$('dlg').close()}else $('it').focus();
   };
 };
 $('bak').onclick=()=>{
@@ -194,62 +256,64 @@ $('bak').onclick=()=>{
   $('cp').onclick=()=>{$('bt').select();try{navigator.clipboard.writeText($('bt').value);$('cp').textContent='Copiado'}catch(e){document.execCommand&&document.execCommand('copy')}};
   $('rs').onclick=()=>{
     if(!$('rs').dataset.c){$('rs').dataset.c=1;$('rs').textContent='¿Seguro? Reemplaza todo';return}
-    try{const r=JSON.parse($('bt').value);if(!Array.isArray(r)||r.some(x=>!x||!x.id||!x.name))throw 0;items=r;persist();render();$('dlg').close()}
+    try{const r=JSON.parse($('bt').value);if(!Array.isArray(r)||r.some(x=>!x||!x.id||!x.name))throw 0;change({t:'replace',items:r});$('dlg').close()}
     catch(e){$('rs').textContent='Texto no válido'}
   };
 };
 </script>
-<script type="module">
+<script type="module" onerror="setStatus('No se pudo conectar. Revisa tu internet y vuelve a cargar la página.')">
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
-import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
-import {getFirestore,doc,getDoc,setDoc,collection,addDoc,serverTimestamp,query,orderBy,limit,getDocs} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {getFirestore,doc,onSnapshot,runTransaction,collection,addDoc,serverTimestamp,query,orderBy,limit,getDocs} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
 const firebaseConfig={apiKey:'AIzaSyDWUBJv5BNnBqA7kfgUxhIeVBmkKqU3LcQ',authDomain:'perfumesitzy.firebaseapp.com',projectId:'perfumesitzy',appId:'1:1065388605554:web:7786408455211373d9c2eb'};
 // UID de la cuenta que podrá ver la auditoría (Firebase > Authentication > Usuarios > columna UID)
 const ADMIN_UID='jyT2slPVWqa5r3CwG0rvO6XzN8i2';
+// Inventario único que ven y editan todos los que tengan el enlace (documento de la colección "inventarios").
+// Es el de la cuenta administradora, para conservar los datos que ya existían.
+const INVENTARIO_ID=ADMIN_UID;
 
 if(firebaseConfig.apiKey){
   const app=initializeApp(firebaseConfig),auth=getAuth(app),fs=getFirestore(app);
   const loginDlg=err=>{
-    open(`<div class="sec-h">Iniciar sesión</div><div class="note">${esc(err||'Entra con tu correo y contraseña. Si es tu primera vez, toca Crear cuenta.')}</div>
+    open(`<div class="sec-h">Acceso de administrador</div><div class="note">${esc(err||'Solo se necesita para ver la auditoría de accesos.')}</div>
     <label>Correo</label><input id="le" type="email" autocomplete="username">
-    <label>Contraseña (mínimo 6 caracteres)</label><input id="lp" type="password" autocomplete="current-password">
-    <div class="row" style="margin-top:14px"><button class="sec" id="cr">Crear cuenta</button><button class="pri" id="ok">Entrar</button></div>`);
-    $('dlg').oncancel=e=>e.preventDefault();
-    const go=fn=>async()=>{
-      try{await fn(auth,$('le').value.trim(),$('lp').value);$('dlg').oncancel=null;$('dlg').close()}
+    <label>Contraseña</label><input id="lp" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:14px"><button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Entrar</button></div>`);
+    $('cx').onclick=()=>$('dlg').close();
+    $('ok').onclick=async()=>{
+      try{await signInWithEmailAndPassword(auth,$('le').value.trim(),$('lp').value);$('dlg').close()}
       catch(e){$('dlg').close();loginDlg(e.code==='auth/invalid-credential'?'Correo o contraseña incorrectos.':'No se pudo: '+e.code)}
     };
-    $('ok').onclick=go(signInWithEmailAndPassword);$('cr').onclick=go(createUserWithEmailAndPassword);
   };
   const devId=(()=>{let d=localStorage.getItem(KEY+'-dev');if(!d){d=crypto.randomUUID?crypto.randomUUID():Date.now()+Math.random().toString(36).slice(2);localStorage.setItem(KEY+'-dev',d)}return d})();
   const askName=()=>new Promise(res=>{
-    open(`<div class="sec-h">Registrar este dispositivo</div><div class="note">Para auditoría, la app guarda el nombre del dispositivo, tu correo, la fecha y tu ubicación cada vez que entras. La ubicación es obligatoria para usar la app.</div>
+    open(`<div class="sec-h">Registrar este dispositivo</div><div class="note">Para auditoría, la app guarda el nombre y tipo de dispositivo, la fecha y tu ubicación cada vez que entras. La ubicación es obligatoria para usar la app.</div>
     <label>Nombre del dispositivo</label><input id="dn" placeholder="Ej. Celular de Ana">
     <div class="row" style="margin-top:14px"><button class="pri" id="ok">Continuar</button></div>`);
     $('dlg').oncancel=e=>e.preventDefault();
     $('ok').onclick=()=>{const v=$('dn').value.trim();if(!v){$('dn').focus();return}$('dlg').oncancel=null;$('dlg').close();res(v)};
   });
   const getPos=()=>new Promise(r=>navigator.geolocation?navigator.geolocation.getCurrentPosition(p=>r({lat:p.coords.latitude,lng:p.coords.longitude,prec:Math.round(p.coords.accuracy)}),()=>r(null),{timeout:10000,maximumAge:60000}):r(null));
-  async function gate(u){
+  async function gate(){
     let name=localStorage.getItem(KEY+'-devname');
     if(!name){name=await askName();localStorage.setItem(KEY+'-devname',name)}
     for(;;){
       const pos=await getPos();
       if(pos){
-        if(sessionStorage.getItem(KEY+'-lg')!==u.uid){
-          try{await addDoc(collection(fs,'accesos'),{uid:u.uid,email:u.email,deviceId:devId,deviceName:name,platform:navigator.platform||'',ua:navigator.userAgent,screen:screen.width+'x'+screen.height,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,lat:pos.lat,lng:pos.lng,prec:pos.prec,fecha:serverTimestamp()});sessionStorage.setItem(KEY+'-lg',u.uid)}catch(e){}
+        if(!sessionStorage.getItem(KEY+'-lg')){
+          // Sin internet addDoc no termina; se espera un máximo para no bloquear la entrada.
+          const reg=addDoc(collection(fs,'accesos'),{uid:auth.currentUser?.uid||null,email:auth.currentUser?.email||'Sin cuenta',deviceId:devId,deviceName:name,platform:navigator.platform||'',ua:navigator.userAgent,screen:screen.width+'x'+screen.height,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,lat:pos.lat,lng:pos.lng,prec:pos.prec,fecha:serverTimestamp()}).then(()=>sessionStorage.setItem(KEY+'-lg','1')).catch(()=>{});
+          await Promise.race([reg,new Promise(r=>setTimeout(r,5000))]);
         }
-        return true;
+        return;
       }
-      const act=await new Promise(res=>{
+      await new Promise(res=>{
         open(`<div class="sec-h">Ubicación requerida</div><div class="note">Para usar la app debes permitir el acceso a tu ubicación. Actívala en los permisos del navegador o del sitio y toca Reintentar.</div>
-        <div class="row" style="margin-top:14px"><button class="sec" id="so">Salir</button><button class="pri" id="rt">Reintentar</button></div>`);
+        <div class="row" style="margin-top:14px"><button class="pri" id="rt">Reintentar</button></div>`);
         $('dlg').oncancel=e=>e.preventDefault();
-        $('rt').onclick=()=>{$('dlg').oncancel=null;$('dlg').close();res('retry')};
-        $('so').onclick=()=>{$('dlg').oncancel=null;$('dlg').close();res('out')};
+        $('rt').onclick=()=>{$('dlg').oncancel=null;$('dlg').close();res()};
       });
-      if(act==='out'){signOut(auth);return false}
     }
   }
   $('aud').onclick=async()=>{
@@ -263,27 +327,71 @@ if(firebaseConfig.apiKey){
         return `<div class="sale" style="display:block"><b>${esc(x.deviceName)}</b> · ${esc(x.email)}<br><span class="tag">${esc(f)} · ${m}<br>${esc(x.platform)} · ${esc(x.screen)} · ID ${esc(String(x.deviceId).slice(0,8))}</span></div>`}).join('')+'</div>':'Sin registros.';
     }catch(e){$('al').textContent='No se pudo cargar: '+e.code}
   };
+  $('adm').onclick=()=>loginDlg();
   $('out').onclick=()=>signOut(auth);
-  onAuthStateChanged(auth,async u=>{
-    cloudSave=null;items=[];
-    if(!u){try{localStorage.removeItem(KEY)}catch(e){}$('out').hidden=true;$('aud').hidden=true;render();setStatus('Inicia sesión para ver tu inventario.');loginDlg();return}
-    $('out').hidden=false;$('aud').hidden=!(ADMIN_UID&&u.uid===ADMIN_UID);
-    render();
-    if(!(await gate(u)))return;
-    const ref=doc(fs,'inventarios',u.uid);
+  let ref=null,unsub=null,syncing=false,online=false;
+  const showStatus=()=>{
+    if(!uid)return;
+    const n=readOps().length;
+    if(n)setStatus(online&&navigator.onLine?'Guardando…':'Sin conexión: '+n+(n===1?' cambio pendiente. Se subirá':' cambios pendientes. Se subirán')+' al recuperar internet.');
+    else if(online&&navigator.onLine)setStatus('Datos guardados en la nube ✓');
+    else setStatus(loaded?'Sin conexión: mostrando la última copia de este dispositivo.':'Sin conexión. Se necesita internet para cargar tu inventario.');
+  };
+  // Aplica los cambios pendientes sobre la versión más reciente de la nube, en una transacción.
+  async function sync(){
+    if(syncing||!ref)return;
+    const u=uid,ops=readOps(u);
+    showStatus();
+    if(!ops.length||!navigator.onLine)return;
+    syncing=true;let dead=false,timer,ok=false;
     try{
-      const s=await getDoc(ref);
-      items=s.exists()?(s.data().datos||[]):[];
-      localStorage.setItem(KEY+'-uid',u.uid);persist();
-      setStatus('Datos guardados en la nube ✓');
+      const tx=runTransaction(fs,async t=>{
+        const s=await t.get(doc(fs,'inventarios',u));
+        if(dead)throw new Error('timeout');
+        const datos=applyOps(s.exists()?s.data().datos:[],ops);
+        t.set(doc(fs,'inventarios',u),{datos});
+        return datos;
+      });
+      const datos=await Promise.race([tx,new Promise((_,no)=>{timer=setTimeout(()=>{dead=true;no(new Error('timeout'))},20000)})]);
+      const done=new Set(ops.map(o=>o.op));
+      writeOps(readOps(u).filter(o=>!done.has(o.op)),u);
+      ok=true;
+      if(uid===u){online=true;setBase(datos);showStatus()}
     }catch(e){
-      try{if(localStorage.getItem(KEY+'-uid')===u.uid)items=JSON.parse(localStorage.getItem(KEY)||'[]')}catch(x){}
-      setStatus('Sin conexión: mostrando los datos guardados en este dispositivo.');
-      render();return;
-    }
-    render();
-    cloudSave=()=>{setStatus('Guardando…');setDoc(ref,{datos:items}).then(()=>setStatus('Guardado en la nube ✓')).catch(()=>setStatus('No se pudo guardar en línea. Quedó en este dispositivo.'))};
-  });
+      if(uid===u)setStatus(e.code==='permission-denied'?'La nube rechazó el guardado. Tus cambios siguen en este dispositivo.':'No se pudo guardar en línea. Tus cambios siguen en este dispositivo y se reintentará.');
+    }finally{clearTimeout(timer);syncing=false}
+    if(ok||uid!==u)sync(); // cambios hechos mientras se guardaba
+  }
+  addEventListener('online',sync);
+  addEventListener('offline',showStatus);
+  addEventListener('storage',e=>{if(uid&&loaded&&e.key===opsKey(uid))refresh()}); // otra pestaña
+  setInterval(()=>{if(ref&&readOps().length)sync()},15000);
+  function subscribe(){
+    if(unsub)unsub();
+    unsub=onSnapshot(ref,{includeMetadataChanges:true},s=>{
+      online=!s.metadata.fromCache;
+      if(online)setBase(s.exists()?s.data().datos:[]);
+      showStatus();
+      if(online)sync();
+    },e=>{online=false;setStatus(e.code==='permission-denied'?'La nube no permite el acceso. Falta actualizar las reglas de Firestore.':'No se pudo cargar de la nube: '+e.code)});
+  }
+  // La sesión es opcional: solo habilita la auditoría.
+  let ready=false;
+  const showAdmin=()=>{const u=auth.currentUser;$('adm').hidden=!ready||!!u;$('out').hidden=!u;$('aud').hidden=!(u&&u.uid===ADMIN_UID)};
+  onAuthStateChanged(auth,()=>{showAdmin();if(ref)subscribe()});
+  (async()=>{
+    setStatus('Verificando ubicación…');
+    await gate();
+    ready=true;showAdmin();
+    uid=INVENTARIO_ID;ref=doc(fs,'inventarios',uid);cloudSync=sync;
+    setStatus('Cargando…');
+    try{
+      let c=localStorage.getItem(baseKey(uid));
+      if(!c&&localStorage.getItem(KEY+'-uid')===uid)c=localStorage.getItem(KEY); // copia de la versión anterior
+      if(c)setBase(JSON.parse(c));
+    }catch(e){}
+    subscribe();
+  })();
 }
 </script>
 </body>
