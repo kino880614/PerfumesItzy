@@ -1,20 +1,6 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<!--
-CONFIGURACIÓN DE FIREBASE (plan gratuito)
-1) Firebase Authentication: activa "Correo electrónico/contraseña".
-2) Firestore Database: crea la base y pega estas reglas:
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /inventarios/{uid} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
-    }
-  }
-}
-3) Pega tu firebaseConfig al final de este archivo (script type="module").
--->
 <meta charset="utf-8">
 <title>Inventario de perfumes</title>
 <meta name="claude:search" content="Aplicación de inventario para vendedores de perfumes. Permite organizar las fragancias por bloque de pedido, registrar quién compró cada perfume, cuántas unidades quedan disponibles y ver las compras por cliente. Funciona en celular y computadora.">
@@ -78,7 +64,7 @@ label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
     <input id="q" type="search" placeholder="Buscar perfume o comprador">
     <button class="pri" id="add">+ Perfume</button>
   </div>
-  <div class="row" style="margin-bottom:12px"><button class="sec" id="imp">Pegar lista</button><button class="sec" id="bak">Respaldo</button><button class="sec" id="out" hidden>Salir</button></div>
+  <div class="row" style="margin-bottom:12px"><button class="sec" id="imp">Pegar lista</button><button class="sec" id="bak">Respaldo</button><button class="sec" id="aud" hidden>Auditoría</button><button class="sec" id="out" hidden>Salir</button></div>
   <div id="list" class="grid"></div>
 </div>
 <dialog id="dlg"></dialog>
@@ -184,7 +170,7 @@ try{const r=JSON.parse(localStorage.getItem(KEY)||'[]');if(Array.isArray(r))item
 render();
 
 $('imp').onclick=()=>{
-  open(`<div class="sec-h">Pegar lista de perfumes</div><div class="note">Una línea por perfume: cantidad, nombre, categoría. Ejemplo: 3, Light Blue, Dama</div>
+  open(`<div class="sec-h">Pegar lista de perfumes</div><div class="note">Una línea por perfume: cantidad, nombre y categoría, separados por coma o guion. Ejemplos: 3, Light Blue, Dama · 2 - CK One - Unisex</div>
   <label>Bloque de pedido</label><input id="ib" list="dlBlocks" placeholder="Ej. Bloque 1">
   <label>Lista</label><textarea id="it" rows="8"></textarea>
   <div class="row" style="margin-top:14px"><button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Agregar</button></div>`);
@@ -192,8 +178,8 @@ $('imp').onclick=()=>{
   $('ok').onclick=()=>{
     const b=$('ib').value.trim();let n=0;
     $('it').value.replace(/[\u200b\ufeff]/g,'').split('\n').forEach((l,k)=>{
-      const p=l.split(',').map(x=>x.trim());if(p.length<2||!p[1])return;
-      const cat=p.length>2?p[p.length-1]:'Dama',name=p.slice(1,p.length>2?-1:undefined).join(', ');
+      const dash=/\s[-–—]\s/.test(l),p=l.split(dash?/\s[-–—]\s/:',').map(x=>x.trim());if(p.length<2||!p[1])return;
+      const cat=p.length>2?p[p.length-1]:'Dama',name=p.slice(1,p.length>2?-1:undefined).join(dash?' - ':', ');
       items.push({id:slug(name+'-'+b)+'-'+Date.now().toString(36)+k,block:b,cat:cat.charAt(0).toUpperCase()+cat.slice(1).toLowerCase(),name,qty:parseInt(p[0])||1,sales:[]});n++;
     });
     if(n){persist();render();$('dlg').close()}else $('it').focus();
@@ -216,10 +202,11 @@ $('bak').onclick=()=>{
 <script type="module">
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
-import {getFirestore,doc,getDoc,setDoc} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+import {getFirestore,doc,getDoc,setDoc,collection,addDoc,serverTimestamp,query,orderBy,limit,getDocs} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 
-// PEGA AQUÍ la configuración de tu proyecto (Firebase > Configuración del proyecto > Tus apps > Web)
 const firebaseConfig={apiKey:'AIzaSyDWUBJv5BNnBqA7kfgUxhIeVBmkKqU3LcQ',authDomain:'perfumesitzy.firebaseapp.com',projectId:'perfumesitzy',appId:'1:1065388605554:web:7786408455211373d9c2eb'};
+// UID de la cuenta que podrá ver la auditoría (Firebase > Authentication > Usuarios > columna UID)
+const ADMIN_UID='jyT2slPVWqa5r3CwG0rvO6XzN8i2';
 
 if(firebaseConfig.apiKey){
   const app=initializeApp(firebaseConfig),auth=getAuth(app),fs=getFirestore(app);
@@ -235,11 +222,54 @@ if(firebaseConfig.apiKey){
     };
     $('ok').onclick=go(signInWithEmailAndPassword);$('cr').onclick=go(createUserWithEmailAndPassword);
   };
+  const devId=(()=>{let d=localStorage.getItem(KEY+'-dev');if(!d){d=crypto.randomUUID?crypto.randomUUID():Date.now()+Math.random().toString(36).slice(2);localStorage.setItem(KEY+'-dev',d)}return d})();
+  const askName=()=>new Promise(res=>{
+    open(`<div class="sec-h">Registrar este dispositivo</div><div class="note">Para auditoría, la app guarda el nombre del dispositivo, tu correo, la fecha y tu ubicación cada vez que entras. La ubicación es obligatoria para usar la app.</div>
+    <label>Nombre del dispositivo</label><input id="dn" placeholder="Ej. Celular de Ana">
+    <div class="row" style="margin-top:14px"><button class="pri" id="ok">Continuar</button></div>`);
+    $('dlg').oncancel=e=>e.preventDefault();
+    $('ok').onclick=()=>{const v=$('dn').value.trim();if(!v){$('dn').focus();return}$('dlg').oncancel=null;$('dlg').close();res(v)};
+  });
+  const getPos=()=>new Promise(r=>navigator.geolocation?navigator.geolocation.getCurrentPosition(p=>r({lat:p.coords.latitude,lng:p.coords.longitude,prec:Math.round(p.coords.accuracy)}),()=>r(null),{timeout:10000,maximumAge:60000}):r(null));
+  async function gate(u){
+    let name=localStorage.getItem(KEY+'-devname');
+    if(!name){name=await askName();localStorage.setItem(KEY+'-devname',name)}
+    for(;;){
+      const pos=await getPos();
+      if(pos){
+        if(sessionStorage.getItem(KEY+'-lg')!==u.uid){
+          try{await addDoc(collection(fs,'accesos'),{uid:u.uid,email:u.email,deviceId:devId,deviceName:name,platform:navigator.platform||'',ua:navigator.userAgent,screen:screen.width+'x'+screen.height,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,lat:pos.lat,lng:pos.lng,prec:pos.prec,fecha:serverTimestamp()});sessionStorage.setItem(KEY+'-lg',u.uid)}catch(e){}
+        }
+        return true;
+      }
+      const act=await new Promise(res=>{
+        open(`<div class="sec-h">Ubicación requerida</div><div class="note">Para usar la app debes permitir el acceso a tu ubicación. Actívala en los permisos del navegador o del sitio y toca Reintentar.</div>
+        <div class="row" style="margin-top:14px"><button class="sec" id="so">Salir</button><button class="pri" id="rt">Reintentar</button></div>`);
+        $('dlg').oncancel=e=>e.preventDefault();
+        $('rt').onclick=()=>{$('dlg').oncancel=null;$('dlg').close();res('retry')};
+        $('so').onclick=()=>{$('dlg').oncancel=null;$('dlg').close();res('out')};
+      });
+      if(act==='out'){signOut(auth);return false}
+    }
+  }
+  $('aud').onclick=async()=>{
+    open(`<div class="sec-h">Auditoría de accesos</div><div id="al" class="note">Cargando…</div><button class="sec" id="cx" style="width:100%;margin-top:8px">Cerrar</button>`);
+    $('cx').onclick=()=>$('dlg').close();
+    try{
+      const s=await getDocs(query(collection(fs,'accesos'),orderBy('fecha','desc'),limit(50)));
+      $('al').innerHTML=s.docs.length?'<div style="max-height:60vh;overflow:auto">'+s.docs.map(d=>{
+        const x=d.data(),f=x.fecha?x.fecha.toDate().toLocaleString('es-MX'):'';
+        const m=x.lat!=null?`<a href="https://www.google.com/maps?q=${+x.lat},${+x.lng}" target="_blank" rel="noopener">${(+x.lat).toFixed(4)}, ${(+x.lng).toFixed(4)}</a> (±${+x.prec} m)`:'sin ubicación';
+        return `<div class="sale" style="display:block"><b>${esc(x.deviceName)}</b> · ${esc(x.email)}<br><span class="tag">${esc(f)} · ${m}<br>${esc(x.platform)} · ${esc(x.screen)} · ID ${esc(String(x.deviceId).slice(0,8))}</span></div>`}).join('')+'</div>':'Sin registros.';
+    }catch(e){$('al').textContent='No se pudo cargar: '+e.code}
+  };
   $('out').onclick=()=>signOut(auth);
   onAuthStateChanged(auth,async u=>{
     cloudSave=null;items=[];
-    if(!u){try{localStorage.removeItem(KEY)}catch(e){}$('out').hidden=true;render();setStatus('Inicia sesión para ver tu inventario.');loginDlg();return}
-    $('out').hidden=false;
+    if(!u){try{localStorage.removeItem(KEY)}catch(e){}$('out').hidden=true;$('aud').hidden=true;render();setStatus('Inicia sesión para ver tu inventario.');loginDlg();return}
+    $('out').hidden=false;$('aud').hidden=!(ADMIN_UID&&u.uid===ADMIN_UID);
+    render();
+    if(!(await gate(u)))return;
     const ref=doc(fs,'inventarios',u.uid);
     try{
       const s=await getDoc(ref);
