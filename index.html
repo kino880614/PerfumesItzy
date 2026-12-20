@@ -109,7 +109,13 @@ function applyOps(list,ops){
     if(o.t==='replace'){r=norm(o.items);continue}
     if(o.t==='add'){if(!r.some(x=>x.id===o.item.id))r.push(...norm([o.item]));continue}
     if(o.t==='del'){r=r.filter(x=>x.id!==o.id);continue}
-    const i=r.find(x=>x.id===o.id);if(!i)continue;
+    const i=r.find(x=>x.id===o.id);
+    if(o.t==='inc'){ // suma unidades; "ing" recuerda las últimas cargas aplicadas para no sumar dos veces al reintentar
+      if(!i)r.push(...norm([{...o.item,id:o.id,qty:o.n,sales:[],ing:[o.k]}])); // otro dispositivo lo eliminó
+      else if(!(i.ing||[]).includes(o.k)){i.qty=(+i.qty||0)+o.n;i.ing=[...(i.ing||[]),o.k].slice(-30)}
+      continue;
+    }
+    if(!i)continue;
     if(o.t==='set')Object.assign(i,o.f);
     else if(o.t==='sell'){if(!i.sales.some(v=>v.sid===o.sale.sid))i.sales.push(o.sale)}
     else if(o.t==='unsell')i.sales=i.sales.filter(v=>v.sid!==o.sid);
@@ -231,20 +237,61 @@ $('add').onclick=()=>editDlg(null);
 $('q').oninput=render;
 render();
 
+// Para comparar: sin distinguir mayúsculas, acentos, guiones ni espacios de más.
+const plain=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[\s\-–—]+/g,' ').trim();
+const CATS={dama:'Dama',damas:'Dama',mujer:'Dama',caballero:'Caballero',caballeros:'Caballero',hombre:'Caballero',unisex:'Unisex'};
+const sameKey=(name,cat)=>plain(name)+'|'+plain(CATS[plain(cat)]||cat);
+// "3, Light Blue, Dama" · "3 - Light Blue - Dama" · "3-Light Blue-Dama". Devuelve null si no se entiende.
+function parseLine(l){
+  const m=l.match(/^\s*(\d+)\s*(?:pzas?\.?|piezas?)?\s*[,\-–—]\s*(.*\S)\s*$/i);
+  if(!m||+m[1]<1)return null;
+  let name=m[2],cat='Dama';
+  const c=name.match(/^(.*\S)\s*[,\-–—]\s*([^,\-–—]+)$/);
+  if(c&&CATS[plain(c[2])]){name=c[1];cat=CATS[plain(c[2])]}
+  else{ // categoría distinta a las conocidas: solo si va tras coma o guion con espacios, para no cortar nombres con guion
+    const d=name.match(/^(.*\S)(?:\s*,\s*|\s[-–—]\s+)([^,]+?)$/);
+    if(d){name=d[1];cat=d[2].charAt(0).toUpperCase()+d[2].slice(1).toLowerCase()}
+  }
+  name=name.replace(/^[\s,\-–—]+|[\s,\-–—]+$/g,'').replace(/\s+/g,' ');
+  return name?{name,cat,n:+m[1]}:null;
+}
+// Agrupa la lista y decide qué se suma a un perfume existente y qué se crea.
+function planList(text,b){
+  const groups=new Map(),bad=[];
+  text.replace(/[\u200b\ufeff]/g,'').split('\n').forEach(l=>{
+    if(!l.trim())return;
+    const p=parseLine(l);if(!p){bad.push(l.trim());return}
+    const k=sameKey(p.name,p.cat),g=groups.get(k);
+    if(g)g.n+=p.n;else groups.set(k,p);
+  });
+  const rows=[...groups].map(([k,g])=>{
+    const same=items.filter(i=>sameKey(i.name,i.cat)===k);
+    return {...g,to:same.find(i=>plain(i.block)===plain(b))||same[0]}; // si hay varios, primero el del mismo bloque
+  });
+  return {rows,bad};
+}
 $('imp').onclick=()=>{
-  open(`<div class="sec-h">Pegar lista de perfumes</div><div class="note">Una línea por perfume: cantidad, nombre y categoría, separados por coma o guion. Ejemplos: 3, Light Blue, Dama · 2 - CK One - Unisex</div>
-  <label>Bloque de pedido</label><input id="ib" list="dlBlocks" placeholder="Ej. Bloque 1">
-  <label>Lista</label><textarea id="it" rows="8"></textarea>
+  open(`<div class="sec-h">Pegar lista de perfumes</div><div class="note">Una línea por perfume: cantidad, nombre y categoría, separados por coma o guion. Ejemplos:<br>3, Light Blue, Dama<br>2-CK One-Unisex<br>Si el perfume ya existe con el mismo nombre y categoría, se suman las unidades.</div>
+  <label>Bloque de pedido (para perfumes nuevos)</label><input id="ib" list="dlBlocks" placeholder="Ej. Bloque 1">
+  <label>Lista</label><textarea id="it" rows="7"></textarea>
+  <div id="ip" class="note" style="max-height:25vh;overflow:auto" aria-live="polite"></div>
   <div class="row" style="margin-top:14px"><button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Agregar</button></div>`);
+  const preview=()=>{
+    const {rows,bad}=planList($('it').value,$('ib').value.trim());
+    $('ip').innerHTML=bad.map(l=>`<div style="color:var(--warn)">No se entiende: ${esc(l)}</div>`).join('')
+      +rows.map(g=>g.to?`<div>Suma ${g.n}: ${esc(g.to.name)} · ${esc(g.to.cat)} (${esc(g.to.block||'Sin bloque')}), de ${+g.to.qty||0} a ${(+g.to.qty||0)+g.n}</div>`
+        :`<div>Nuevo: ${esc(g.name)} · ${esc(g.cat)}, ${g.n}</div>`).join('');
+  };
+  $('it').oninput=$('ib').oninput=preview;
   $('cx').onclick=()=>$('dlg').close();
   $('ok').onclick=()=>{
-    const b=$('ib').value.trim(),add=[];
-    $('it').value.replace(/[\u200b\ufeff]/g,'').split('\n').forEach(l=>{
-      const dash=/\s[-–—]\s/.test(l),p=l.split(dash?/\s[-–—]\s/:',').map(x=>x.trim());if(p.length<2||!p[1])return;
-      const cat=p.length>2?p[p.length-1]:'Dama',name=p.slice(1,p.length>2?-1:undefined).join(dash?' - ':', ');
-      add.push({t:'add',item:{id:slug(name+'-'+b)+'-'+newId(),block:b,cat:cat.charAt(0).toUpperCase()+cat.slice(1).toLowerCase(),name,qty:Math.max(parseInt(p[0])||1,1),sales:[]}});
-    });
-    if(add.length){change(...add);$('dlg').close()}else $('it').focus();
+    const b=$('ib').value.trim(),{rows,bad}=planList($('it').value,b);
+    if(!rows.length){preview();$('it').focus();return}
+    change(...rows.map(g=>g.to
+      ?{t:'inc',id:g.to.id,n:g.n,k:newId(),item:{name:g.to.name,cat:g.to.cat,block:g.to.block}}
+      :{t:'add',item:{id:slug(g.name+'-'+b)+'-'+newId(),block:b,cat:g.cat,name:g.name,qty:g.n,sales:[]}}));
+    if(bad.length){$('it').value=bad.join('\n');preview();$('it').focus()} // deja solo las líneas por corregir
+    else $('dlg').close();
   };
 };
 $('bak').onclick=()=>{
