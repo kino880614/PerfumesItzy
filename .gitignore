@@ -1,0 +1,4 @@
+# Solo en este equipo: no se publican
+/firestore.rules
+/pruebas/
+.DS_Store
