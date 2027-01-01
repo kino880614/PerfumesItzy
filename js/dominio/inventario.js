@@ -8,6 +8,7 @@ export const nuevoPerfume=({name,cat,qty,block})=>({id:slug(name+'-'+(block||'x'
 // Para comparar: sin distinguir mayúsculas, acentos, tipo de apóstrofo, guiones ni espacios de más.
 export const plain=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[’‘´`]/g,"'").replace(/[\s\-–—]+/g,' ').trim();
 export const CATS={dama:'Dama',damas:'Dama',mujer:'Dama',caballero:'Caballero',caballeros:'Caballero',hombre:'Caballero',unisex:'Unisex'};
+export const categoria=i=>CATS[plain(i.cat)]||'Otra';
 export const sameKey=(name,cat)=>plain(name)+'|'+plain(CATS[plain(cat)]||cat);
 
 // Copia limpia de los datos; a las ventas antiguas sin identificador les asigna uno estable.

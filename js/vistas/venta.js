@@ -2,15 +2,18 @@
 import {avail,newId} from '../dominio/inventario.js';
 import {change,estado} from '../estado.js';
 import {$,esc,open,today} from './dom.js';
+import {claseCat,frasco} from './frasco.js';
 
 export function sellDlg(i){
-  open(`<div class="sec-h">Vender: ${esc(i.name)}</div><div class="tag">${esc(i.block||'')} · quedan ${avail(i)}</div>
+  open(`<div class="cab ${claseCat(i.cat)}">${frasco(i.name)}<div><div class="sec-h">Vender ${esc(i.name)}</div><div class="tag">${esc(i.cat)}, ${esc(i.block||'Sin bloque')}</div></div></div>
   <label>Comprador</label><input id="fb" list="dlBuyers" placeholder="Nombre">
-  <div class="row"><div><label>Cantidad</label><input id="fq" type="number" min="1" step="1" max="${avail(i)}" value="1"></div><div><label>Precio (opcional)</label><input id="fp" type="number" min="0" step="any"></div></div>
-  <label>Fecha</label><input id="fd" type="date" value="${today()}">
+  <label for="fq">Cantidad (quedan ${avail(i)})</label><div class="paso"><button type="button" class="sec" id="qm" aria-label="Quitar una">−</button><input id="fq" type="number" inputmode="numeric" min="1" step="1" max="${avail(i)}" value="1"><button type="button" class="sec" id="qp" aria-label="Agregar una">+</button></div>
+  <div class="row"><div><label>Precio (opcional)</label><input id="fp" type="number" min="0" step="any"></div><div><label>Fecha</label><input id="fd" type="date" value="${today()}"></div></div>
   <div id="fe" class="note err" role="alert"></div>
   <div class="row" style="margin-top:14px"><button class="sec" id="cx">Cancelar</button><button class="pri" id="ok">Guardar</button></div>`);
   $('cx').onclick=()=>$('dlg').close();
+  const mover=d=>{$('fq').value=Math.min(Math.max((parseInt($('fq').value)||0)+d,1),avail(i))};
+  $('qm').onclick=()=>mover(-1);$('qp').onclick=()=>mover(1);
   $('ok').onclick=()=>{
     const buyer=$('fb').value.trim(),qty=Number($('fq').value),price=$('fp').value;
     const cur=estado.items.find(x=>x.id===i.id),max=cur?avail(cur):0; // pudo cambiar desde otro dispositivo

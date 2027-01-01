@@ -2,10 +2,10 @@
 import {avail,newId,nuevoPerfume,plain,sameKey,sold} from '../dominio/inventario.js';
 import {change,estado} from '../estado.js';
 import {$,esc,open} from './dom.js';
-import {bloqueActual} from './inventario.js';
+import {categoriaActual} from './inventario.js';
 
 export function editDlg(i){
-  const n=!i; i=i||{name:'',cat:'Dama',qty:1,block:bloqueActual()};
+  const n=!i; i=i||{name:'',cat:categoriaActual(),qty:1,block:''};
   open(`<div class="sec-h">${n?'Nuevo perfume':'Editar perfume'}</div>
   <label>Nombre</label><input id="fn" value="${esc(i.name)}">
   <div class="row"><div><label>Categoría</label><select id="fc">${['Dama','Caballero','Unisex'].map(c=>`<option ${c===i.cat?'selected':''}>${c}</option>`).join('')}</select></div>
